@@ -1,4 +1,4 @@
-# 🎤 Premium AI Assistant
+<!-- # 🎤 Premium AI Assistant
 
 A lightweight, fully-local voice assistant with premium-quality speech using Whisper (STT), Kokoro (TTS), and Llama 3.2 (LLM).
 
@@ -268,4 +268,4 @@ For issues or questions:
 
 ---
 
-Made with ❤️ using 100% free and open-source software
+Made with ❤️ using 100% free and open-source software -->
