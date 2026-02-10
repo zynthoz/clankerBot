@@ -1,0 +1,26 @@
+# Core Dependencies for Premium AI Assistant
+# STT, TTS, LLM, and Audio Processing
+
+# Speech-to-Text (Whisper)
+faster-whisper>=1.0.0
+
+# Text-to-Speech (Kokoro)
+kokoro-onnx>=0.1.0
+
+# LLM (Ollama client)
+ollama>=0.1.0
+
+# Audio I/O
+sounddevice>=0.4.6
+soundfile>=0.12.1
+numpy>=1.24.0
+
+# Optional but recommended
+pyaudio>=0.2.13        # Alternative audio input
+wave>=0.0.2            # WAV file handling
+
+# Wake word detection (optional)
+# openwakeword>=0.5.0
+
+# Utilities
+python-dotenv>=1.0.0   # Environment variables

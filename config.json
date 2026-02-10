@@ -1,0 +1,36 @@
+{
+  "assistant_name": "Alex",
+  "default_voice": "af_sarah",
+  "stt_model": "tiny.en",
+  "llm_model": "llama3.2:1b",
+  "recording_duration": 5,
+  "sample_rate": 16000,
+  "system_prompt": "You are a helpful, friendly AI assistant named Alex. You provide concise, accurate responses and can help with tasks, answer questions, and engage in natural conversation. Keep responses brief and to the point.",
+  
+  "available_voices": {
+    "american_female": ["af", "af_bella", "af_sarah"],
+    "american_male": ["am_adam", "am_michael"],
+    "british_female": ["bf_emma", "bf_isabella"],
+    "british_male": ["bm_george", "bm_lewis"]
+  },
+  
+  "voice_descriptions": {
+    "af": "American Female - Neutral",
+    "af_bella": "American Female - Expressive, Warm (Bella)",
+    "af_sarah": "American Female - Professional, Clear (Sarah)",
+    "am_adam": "American Male - Friendly (Adam)",
+    "am_michael": "American Male - Professional (Michael)",
+    "bf_emma": "British Female - (Emma)",
+    "bf_isabella": "British Female - Elegant (Isabella)",
+    "bm_george": "British Male - (George)",
+    "bm_lewis": "British Male - (Lewis)"
+  },
+  
+  "commands": {
+    "quit": "Exit the assistant",
+    "clear": "Clear conversation history",
+    "voice": "Change voice",
+    "save": "Save conversation history",
+    "load": "Load conversation history"
+  }
+}
