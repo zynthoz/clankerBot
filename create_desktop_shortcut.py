@@ -10,7 +10,7 @@ desktop = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop")
 shortcut_path = os.path.join(desktop, "Assistant.lnk")
 
 # The exact command that works in VSCode
-powershell_command = f"cd '{working_dir}'; & '{python_exe}' 'assistant.py'"
+powershell_command = f"cd '{working_dir}'; & '{python_exe}' 'assistant.py' --debug"
 
 if not os.path.exists(desktop):
 	print(f"Desktop path does not exist: {desktop}")

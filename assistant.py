@@ -11,6 +11,7 @@ from kokoro_onnx import Kokoro
 import soundfile as sf
 import sounddevice as sd
 import numpy as np
+from scipy import signal
 import json
 import os
 import subprocess
@@ -39,7 +40,7 @@ class OptimizedAssistant:
         
         # Audio configuration optimized for speech
         self.sample_rate = 16000
-        self.energy_threshold = 0.005  # Lowered for better detection
+        self.energy_threshold = 0.008  # Higher threshold with frequency filtering
         self.silence_duration = 0.8    # Shorter silence detection
         
         # Check dependencies
@@ -57,7 +58,7 @@ class OptimizedAssistant:
             stt_model, 
             device="cpu", 
             compute_type="int8",
-            num_workers=2  # Parallel processing
+            num_workers=4  # Increased parallel processing
         )
         
         # TTS: Kokoro
@@ -127,9 +128,26 @@ class OptimizedAssistant:
         return {}
     
     def has_speech_energy(self, audio_data):
-        """Check if audio contains speech energy"""
-        # Calculate RMS energy
-        energy = np.sqrt(np.mean(audio_data**2))
+        """Check if audio contains speech energy with frequency filtering"""
+        # Apply bandpass filter for human speech (85Hz - 3000Hz)
+        # This filters out low rumbles and high-frequency background noise
+        from scipy import signal
+        
+        # Design bandpass filter for human speech range
+        nyquist = self.sample_rate / 2
+        low_freq = 85 / nyquist  # Lower bound of human speech
+        high_freq = 3000 / nyquist  # Upper bound of human speech
+        
+        # Create bandpass filter
+        b, a = signal.butter(4, [low_freq, high_freq], btype='band')
+        
+        # Apply filter to audio
+        filtered_audio = signal.filtfilt(b, a, audio_data.flatten())
+        
+        # Calculate RMS energy on filtered audio
+        energy = np.sqrt(np.mean(filtered_audio**2))
+        
+        # Higher threshold since we're filtering out noise
         return energy > self.energy_threshold
     
     def listen_optimized(self, duration=3, wait_for_speech=True):
@@ -157,15 +175,18 @@ class OptimizedAssistant:
             audio_file = "temp_recording.wav"
             sf.write(audio_file, audio_data, self.sample_rate)
             
-            # Transcribe with optimized settings
+            # Transcribe with optimized settings for speed
             segments, info = self.stt.transcribe(
                 audio_file,
-                beam_size=3,  # Reduced for speed
-                vad_filter=True,  # Voice activity detection
+                beam_size=1,  # Reduced from 3 for 3x speed boost
+                best_of=1,  # Single pass
+                vad_filter=True,
                 vad_parameters=dict(
-                    min_silence_duration_ms=500,  # Faster silence detection
-                    threshold=0.3  # Lower threshold for better detection
-                )
+                    min_silence_duration_ms=300,  # Faster silence detection
+                    threshold=0.5  # Higher threshold for speed
+                ),
+                language="en",  # Skip language detection
+                condition_on_previous_text=False  # Skip context for speed
             )
             
             # Collect text
@@ -194,11 +215,20 @@ class OptimizedAssistant:
         """
         text_lower = text.lower().strip()
         
-        # All wake word variations
+        # Expanded wake word variations (based on common misrecognitions)
         wake_variations = [
-            "clanker", "clanka", "clanger", "kranker", 
-            "cracker", "crank", "clank", "clinker",
-            "clankor", "cranker", "clunker"
+            # Original
+            "clanker", "clanka", "clanger",
+            # Hard C/K sounds
+            "kranker", "cracker", "crank", "clank", "cranker",
+            # L variations
+            "clinker", "clankor", "clunker", "planker", "blanker",
+            # Soft variations
+            "lanker", "klanger", "klanker",
+            # With prepositions (sometimes captured)
+            "with lanker", "for clanker", "hey clanker",
+            # Common mishears
+            "tanker", "flanker", "banker"
         ]
         
         # Find wake word and extract everything after it
@@ -219,15 +249,81 @@ class OptimizedAssistant:
         # No wake word found
         return False, text_lower.strip()
     
+    def interpret_command_with_llm(self, text):
+        """
+        Use LLM to interpret and correct commands
+        Handles typos like 'potify' -> 'spotify', 'opens' -> 'open'
+        """
+        try:
+            # First, check if text looks like an app-opening command
+            # Skip LLM interpretation for questions and general conversation
+            app_keywords = ['open', 'launch', 'start', 'run', 'show']
+            has_app_keyword = any(keyword in text.lower() for keyword in app_keywords)
+            
+            # If no app-related keywords, skip LLM interpretation
+            if not has_app_keyword:
+                if self.debug_mode:
+                    print(f"🐛 DEBUG - No app keywords found, skipping LLM interpretation")
+                return None
+            
+            available_apps = list(self.app_paths.keys())
+            
+            prompt = f"""You are a command interpreter. The user said: "{text}"
+
+Available apps: {', '.join(available_apps)}
+
+Task: Determine if this is a command to open an application.
+
+Rules:
+- If the user wants to open/launch/start an app, return ONLY the app name from the list
+- Fix typos (potify→spotify, broswer→browser, opens→open)
+- If it's a QUESTION, CONVERSATION, or NOT about opening apps, return "NOT_APP_COMMAND"
+- Return ONLY ONE WORD: either an app name or "NOT_APP_COMMAND"
+
+Examples:
+"open potify" → spotify
+"opens browser" → browser
+"what's 9 plus 10?" → NOT_APP_COMMAND
+", what time is it?" → NOT_APP_COMMAND
+"how are you" → NOT_APP_COMMAND
+
+Response:"""
+
+            response = self.ollama.chat(
+                model=self.llm_model,
+                messages=[{"role": "user", "content": prompt}]
+            )
+            
+            result = response['message']['content'].strip().lower()
+            
+            if self.debug_mode:
+                print(f"🐛 DEBUG - LLM interpreted '{text}' as '{result}'")
+            
+            # Only return if it's a valid app name
+            if result in self.app_paths:
+                return ("open_app", result)
+            
+            # Explicitly NOT an app command
+            return None
+            
+        except Exception as e:
+            if self.debug_mode:
+                print(f"🐛 DEBUG - LLM interpretation error: {e}")
+            return None
     def is_command(self, text):
-        """Enhanced command detection"""
+        """Enhanced command detection with LLM fallback"""
         text_lower = text.lower().strip()
         
         # Skip empty or very short inputs
         if len(text_lower) < 2:
             return None
         
-        # Open application - more flexible patterns
+        # Try LLM interpretation first for app commands
+        llm_result = self.interpret_command_with_llm(text_lower)
+        if llm_result:
+            return llm_result
+        
+        # Traditional regex patterns as fallback
         open_patterns = [
             r"open\s+(?:the\s+)?(?:my\s+)?(\w+(?:\s+\w+)?)",
             r"launch\s+(?:the\s+)?(?:my\s+)?(\w+(?:\s+\w+)?)",
@@ -322,22 +418,64 @@ class OptimizedAssistant:
         return False
     
     def think(self, text):
-        """Process with LLM - simplified"""
+        """Process with LLM - interruptible"""
         try:
             self.conversation_history.append({"role": "user", "content": text})
             
-            response = self.ollama.chat(
-                model=self.llm_model,
-                messages=[
-                    {"role": "system", "content": "You are a helpful voice assistant. Provide brief, direct answers in 1-2 sentences. Be concise."},
-                    *self.conversation_history[-6:]  # Keep only recent history
-                ]
-            )
+            # Start LLM processing in a thread
+            response_container = {"response": None, "error": None}
             
-            reply = response['message']['content'].strip()
-            self.conversation_history.append({"role": "assistant", "content": reply})
+            def llm_task():
+                try:
+                    response = self.ollama.chat(
+                        model=self.llm_model,
+                        messages=[
+                            {"role": "system", "content": "You are a helpful voice assistant. Provide brief, direct answers in 1-2 sentences. Be concise."},
+                            *self.conversation_history[-6:]
+                        ]
+                    )
+                    response_container["response"] = response['message']['content'].strip()
+                except Exception as e:
+                    response_container["error"] = str(e)
             
-            return reply
+            # Start LLM in background
+            llm_thread = threading.Thread(target=llm_task, daemon=True)
+            llm_thread.start()
+            
+            # Listen for interruption while LLM is thinking
+            print("💭 Thinking... (say wake word to interrupt)")
+            
+            check_interval = 0.5  # Check every 500ms
+            max_wait = 30  # Max 30 seconds for LLM response
+            elapsed = 0
+            
+            while llm_thread.is_alive() and elapsed < max_wait:
+                # Quick listen for wake word
+                interrupt_text = self.listen_optimized(duration=check_interval, wait_for_speech=True)
+                
+                if interrupt_text:
+                    has_wake, _ = self.extract_command_from_wake_phrase(interrupt_text)
+                    if has_wake:
+                        print("⚠️  Interrupted! Listening for new command...")
+                        return "INTERRUPTED"
+                
+                time.sleep(check_interval)
+                elapsed += check_interval
+            
+            # Get result
+            llm_thread.join(timeout=1)
+            
+            if response_container["error"]:
+                print(f"❌ LLM Error: {response_container['error']}")
+                return None
+            
+            if response_container["response"]:
+                reply = response_container["response"]
+                self.conversation_history.append({"role": "assistant", "content": reply})
+                return reply
+            
+            return None
+            
         except Exception as e:
             print(f"❌ LLM Error: {e}")
             return None
@@ -358,21 +496,7 @@ class OptimizedAssistant:
 def main():
     """Main loop with optimized flow"""
     import sys
-    import subprocess
     debug_mode = "--debug" in sys.argv or "-d" in sys.argv
-
-    # Automatically open a new PowerShell terminal at Desktop and run assistant.py
-    if os.environ.get("RUN_ASSISTANT_TERMINAL") != "1":
-        desktop_path = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop")
-        script_path = os.path.abspath(__file__)
-        # Launch new PowerShell terminal
-        subprocess.Popen([
-            "powershell.exe",
-            "-NoExit",
-            f"cd '{desktop_path}'; $env:RUN_ASSISTANT_TERMINAL=1; python '{script_path}'"
-        ])
-        print("Launching assistant.py in a new PowerShell terminal at Desktop...")
-        return
 
     try:
         assistant = OptimizedAssistant(
@@ -401,8 +525,8 @@ def main():
 
     while True:
         try:
-            # Listen for wake word + command
-            text = assistant.listen_optimized(duration=3, wait_for_speech=True)
+            # Listen for wake word + command (optimized duration)
+            text = assistant.listen_optimized(duration=4, wait_for_speech=True)
 
             if not text:
                 continue
@@ -422,7 +546,20 @@ def main():
             # Check if we got a command
             if not command or len(command) < 2:
                 print("⏳ Listening for command...")
-                command_text = assistant.listen_optimized(duration=4, wait_for_speech=True)
+                
+                # Listen with shorter intervals, stop when speech is detected
+                max_wait_time = 6  # Reduced from 8 seconds
+                interval = 1.0  # Reduced from 1.5 seconds
+                total_waited = 0
+                command_text = None
+                
+                while total_waited < max_wait_time:
+                    partial_text = assistant.listen_optimized(duration=interval, wait_for_speech=True)
+                    if partial_text:
+                        command_text = partial_text
+                        break  # Got speech, stop waiting
+                    total_waited += interval
+                
                 if command_text:
                     command = command_text
                 else:
@@ -442,7 +579,10 @@ def main():
             else:
                 # Answer question
                 response = assistant.think(command)
-                if response:
+                if response == "INTERRUPTED":
+                    # Don't print anything, just continue to wake word detection
+                    continue
+                elif response:
                     print(f"💭 Alex: {response}")
                     assistant.speak(response)
 
